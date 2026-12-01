@@ -54,7 +54,7 @@
   },
   "enabledPlugins": {
     "frontend-design@claude-plugins-official": false,
-    "context7@claude-plugins-official": true,
+    "context7@claude-plugins-official": false,
     "pyright-lsp@claude-plugins-official": true,
     "codex@codex-plugin-cc": true,
     "hive@alignment-hive": true,
