@@ -108,7 +108,7 @@ link_skills() {
     local dst="$1" link skill
     mkdir -p "$dst"
     for link in "$dst"/*; do
-        if [ -L "$link" ] && [ ! -e "$link" ] && [[ "$(readlink "$link")" == */claude/skills/* ]]; then
+        if [ -L "$link" ] && [ ! -e "$link/SKILL.md" ] && [[ "$(readlink "$link")" == */claude/skills/* ]]; then
             rm "$link"
             echo "  Removed dead link $link"
         fi
