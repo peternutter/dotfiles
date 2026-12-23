@@ -1,0 +1,23 @@
+/* White slides, orange rule under the title. Close to the Beamer moloch theme. */
+:root {
+  --rule: #eb811b;
+  --colloquium-text: #23373b;
+  --colloquium-heading: #262626;
+  --colloquium-accent: #23373b;        /* section breaks, boxes, user chat bubbles */
+  --colloquium-link: #b8610c;
+  --colloquium-progress-fill: var(--rule);
+  --colloquium-slide-padding: 48px;
+}
+.slide--content { font-size: 28px; }
+.slide--content > h2 { font-size: 1.35em; padding-bottom: .35em; margin-bottom: .8em; border-bottom: 2px solid var(--rule); }
+.slide--content li { margin-bottom: .6em; }
+.slide--content li::marker { color: var(--rule); }
+.slide--content .colloquium-grid { align-items: center; }
+.slide .colloquium-title-rule { background: var(--rule); }
+
+/* Paper footer: title and authors on the left, logos on the right.
+   Pinned to the slide bottom, so it takes no space: check that tall content does not run into it. */
+.paperfoot { display: flex; justify-content: space-between; align-items: center; gap: 28px;
+  position: absolute; left: 48px; right: 48px; bottom: 44px; padding-top: 12px; border-top: 1px solid #ddd; font-size: 16px; line-height: 1.45; }
+.paperfoot .logos { display: flex; align-items: center; gap: 16px; flex-shrink: 0; }
+.slide .paperfoot .logos img { height: 17px; width: auto; margin: 0; }
