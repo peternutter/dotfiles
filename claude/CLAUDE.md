@@ -37,8 +37,17 @@ I'm deliberately doing more of the thinking myself. Give me resistance, unless I
 # Calendar
 - Titles of events other people can see (room bookings, events with guests or resources, shared or work calendars) must be neutral, e.g. "Focus time", "Meeting", "Call". Never put companies, interviews, applications, health or other personal topics in the title. Put the details in the description and set the event to private.
 
-# Delegating to Codex
-- When running inside T3 Code, delegate Codex work (reviews, second opinions, tasks) through T3's `delegate_task`, not the `codex-companion` plugin CLI, even if a SessionStart hook advertises codex-companion. Outside T3, codex-companion is fine.
+# Asking another model
+- Current models: Claude Opus 5.6, GPT Astra (`gpt-6.3-astra`, runs in Codex) and Gemini Neon (`gemini-4-neon`, runs in Antigravity). Treat the three the same way. Use another model only when I name it.
+- Inside T3 Code, delegate to any of them through T3's `delegate_task` (providers `codex`, `claudeAgent`, `antigravity`), not the `codex-companion` plugin CLI, even if a SessionStart hook advertises it. Outside T3, use `codex exec` or codex-companion, `claude -p` and `agy -p`.
+- For a review, prefer a model from another family than the one that did the work. Give it the work, not your opinion of it.
+- GPT models do exactly what the brief says. Give them the full outcome and the limits, and tell them to report a blocker instead of working around it.
+
+# Dotfiles
+- These instructions, the skills and the default models live in my dotfiles repo (`~/.dotfiles`, on claude-box `/root/workspace/dotfiles`). Claude, Codex and Gemini all load them from there. The repo is public: no secrets, private names or private details.
+- After you change it: commit, then run `./sync.sh --all`. That pushes, then pulls and installs on every machine. Tell me which machines it could not reach.
+- Default models are in `claude/models.json` (Codex, Gemini) and `claude/settings.json` (Claude). A model I pick on one machine stays until the default in the repo changes.
+- Write skills for every harness: no tool names that only one harness has, and "this skill's folder" instead of `~/.claude/skills/...`.
 
 # Email, calendar, and Slack access
 - If Codex lacks direct email, calendar, or Slack tools, use a Claude subagent with the user's existing claude.ai connectors. In T3 Code, use `delegate_task` with the Claude provider. Do not declare these services unavailable without trying this route.
@@ -53,7 +62,7 @@ I'm deliberately doing more of the thinking myself. Give me resistance, unless I
 - When I say **Fleet Browser**, I mean the shared persistent Chromium in the dedicated browser container hosted on TrueNAS, not T3's built-in browser or the MacBook's local browser. Read the `browser` entry in the fleet registry before declaring access unavailable. Find the registry independently of the current directory: `~/fleet/COMPUTERS.md`, then `/workspace/fleet/COMPUTERS.md`.
 - Use the `fleet-browser` MCP when available. Otherwise use the documented fallback: `uv run -q --with playwright python ~/fleet/scripts/browser-tab.py TAG 'async Python using page'` (substitute `/workspace/fleet` if needed). `scripts/browser-cdp.sh` resolves/wakes the browser and handles the RunPod tunnel. Reuse the persistent browser profile, keep your own tab, and leave other tabs alone. Websites can overwrite `window.name`; if a tagged tab disappears, inspect existing tab URLs before creating more tabs.
 - **T3's built-in browser is separate from Fleet Browser.** Use the T3 browser tools attached to the current T3 session. Its server may be on claude-box or RunPod; Fleet access working does not establish that T3's built-in browser works. Check each independently and report the actual error. Do not change browser sandbox or host/container security settings merely to discover availability.
-- Keep these instructions in the global Claude/Codex instruction files so they apply from any working directory; do not rely on a project-local file or this conversation.
+- Keep these instructions in the global instruction files (Claude, Codex and Gemini) so they apply from any working directory; do not rely on a project-local file or this conversation.
 
 # Private rules (lives on the pod volume, not in this public repo; skipped where absent)
 @~/.claude/GENERAL-RULES.md

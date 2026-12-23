@@ -1,0 +1,10 @@
+{
+  "codex": {
+    "model": "gpt-6.3-astra",
+    "model_reasoning_effort": "high",
+    "service_tier": "priority"
+  },
+  "gemini": {
+    "model": "Gemini Neon (High)"
+  }
+}

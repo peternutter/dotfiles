@@ -13,6 +13,9 @@ export PATH="$HOME/.local/bin:$PATH"
 # Claude Code
 export PATH="$HOME/.claude/bin:$PATH"
 
+# Gemini (Antigravity CLI: agy)
+export PATH="$HOME/.gemini/bin:$PATH"
+
 # ---------- Python (uv) ----------
 # Prefer uv over pip/conda
 export UV_PYTHON_PREFERENCE="managed"

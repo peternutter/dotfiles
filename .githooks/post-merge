@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Runs after every `git pull` that brought changes: link new skills, drop deleted ones, apply models.
+"$(git rev-parse --show-toplevel)/install.sh" --sync || echo "DOTFILES INSTALL FAILED after the pull. Run install.sh --sync to see why." >&2

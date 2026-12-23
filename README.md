@@ -14,6 +14,7 @@ With optional extras:
 ~/.dotfiles/install.sh --nvim       # include Neovim/LazyVim
 ~/.dotfiles/install.sh --tools      # install CLI tools (bat, eza, fd, fzf, ripgrep, htop, uv)
 ~/.dotfiles/install.sh --all        # everything
+~/.dotfiles/install.sh --sync       # only the agent part (fast)
 ```
 
 ## What's Included
@@ -28,15 +29,21 @@ With optional extras:
 | **git** | Aliases, rebase on pull, auto setup remote |
 | **ssh** | Generates ed25519 key if missing |
 | **nvim** | LazyVim setup (`--nvim` flag) |
-| **claude** | Claude Code global instructions, settings, and MCP templates |
+| **claude** | Instructions, skills, settings and default models for Claude Code, Codex and Gemini |
 
 ## How It Works
 
-Configs are symlinked from `~/.dotfiles/` to your home directory. This means:
+Configs are symlinked from this repo to your home directory.
 
-- **To change something on all machines**: edit files in this repo, commit, and push. Every machine with the symlinks picks up changes on `git pull`.
-- **To change something on one machine only**: put it in `~/.zshrc.local` or `~/.bashrc.local`.
+- **Change something on all machines**: edit this repo, commit, then run `./sync.sh --all`. It pushes, then
+  pulls and installs on every machine over ssh, and names the machines it could not reach.
+- **Pull on one machine**: `./sync.sh`, or a plain `git pull`. Both install (`.githooks/post-merge`
+  runs `install.sh --sync` after a pull).
+- **Change something on one machine only**: put it in `~/.zshrc.local` or `~/.bashrc.local`.
 - **API keys and secrets**: go in `~/.env` (never committed). See `shell/.env.example` for the template.
+
+`sync.sh` keeps local edits. If a local edit and the pulled version change the same line, the pulled
+version wins and the local edit stays in `git stash`.
 
 ## Local Overrides
 
@@ -45,40 +52,24 @@ Machine-specific config goes in:
 - `~/.bashrc.local` — same for bash
 - `~/.env` — API keys and secrets (gitignored)
 
-## MCP Servers (Claude + OpenCode + Codex)
+## Agents (Claude, Codex, Gemini)
 
-The MCP server list lives in `dotfiles/claude/.mcp.json`. The dotfiles installer merges
-that list into:
+All agents share the same files. `install.sh --sync` links them:
 
-- Claude Code: `~/.claude.json` (key: `mcpServers`)
-- OpenCode: `~/.config/opencode/opencode.json` (key: `mcp`)
-- Codex: `~/.codex/config.toml` (tables: `[mcp_servers.<name>]`)
+| | Claude Code | Codex | Gemini (Antigravity) |
+|---|---|---|---|
+| Instructions (`claude/CLAUDE.md`) | `~/.claude/CLAUDE.md` | `~/.codex/AGENTS.md` | `~/.gemini/AGENTS.md` |
+| Output style (`claude/output-styles/`) | `~/.claude/output-styles` | none | `~/.gemini/GEMINI.md` |
+| Skills (`claude/skills/`) | `~/.claude/skills` | `~/.codex/skills/*` | `~/.gemini/config/skills/*` |
+| Default model | `claude/settings.json` | `claude/models.json` | `claude/models.json` |
 
-When adding a new MCP server, update `dotfiles/claude/.mcp.json` and re-run
-`dotfiles/install.sh` (or rebuild the claude-code container).
+OpenCode reads `~/.claude/CLAUDE.md` and `~/.claude/skills` by itself.
 
-MCP env vars are resolved when `dotfiles/install.sh` runs. If you change
-`~/.env`, re-run `dotfiles/install.sh`, then restart Codex so the MCP
-processes pick up the new environment.
+**Models.** `install.sh` writes a default from `models.json` when the machine has none, or when the
+default in the repo changed since the last install. A model picked by hand stays until then.
 
-## Global Instructions (Claude + Codex + OpenCode)
-
-Global instructions live in `dotfiles/claude/CLAUDE.md` and are shared into:
-
-- Claude Code: `~/.claude/CLAUDE.md` (symlink)
-- Codex: `~/.codex/AGENTS.md` (symlink)
-- OpenCode: reads `~/.claude/CLAUDE.md` natively via its Claude Code
-  compatibility fallback — no extra config needed
-
-## Skills (Claude + Codex + OpenCode)
-
-Skills live in `dotfiles/claude/skills/` and are shared into:
-
-- Claude Code: `~/.claude/skills` (symlink)
-- Codex: `~/.codex/skills` (symlink) — Codex uses the same `SKILL.md` +
-  YAML frontmatter convention, invoked with `$<skill-name>`
-- OpenCode: reads `~/.claude/skills/*/SKILL.md` natively via its Claude
-  Code compatibility fallback — no extra config needed
+**Skills.** Links to deleted skills are removed. Skills must work in every harness, so they do not name
+tools that only one harness has.
 
 ## OpenCode Vim
 
