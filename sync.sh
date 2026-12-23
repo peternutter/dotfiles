@@ -31,7 +31,7 @@ for host in $MACHINES; do
     echo "=== $host"
     # shellcheck disable=SC2016
     ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" \
-        'd=~/.dotfiles; [ -d "$d" ] || d=/root/workspace/dotfiles; bash -l "$d/sync.sh"' || failed="$failed $host"
+        'd=~/.dotfiles; [ -d "$d" ] || d=/root/workspace/dotfiles; bash "$d/sync.sh"' || failed="$failed $host"
 done
 git status --short
 if [ -n "$failed" ]; then
