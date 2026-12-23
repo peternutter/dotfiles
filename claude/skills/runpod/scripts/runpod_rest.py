@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Small Runpod REST/GraphQL helper.
+"""Small Runpod REST API v2 helper. Standard library only, Python 3.9+.
 
-Defaults to read-only commands. Mutating commands require --yes.
-Loads RUNPOD_API_KEY from environment or a local .env without printing it.
+Commands are read-only unless they require --yes.
+The API key comes from RUNPOD_API_KEY, or from an env file. It is never printed.
 """
 
 from __future__ import annotations
@@ -10,43 +10,48 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import platform
-import stat
+import shlex
+import socket
 import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
 
 
-REST_BASE = "https://rest.runpod.io/v1"
-GRAPHQL_URL = "https://api.runpod.io/graphql"
-SECRET_MARKERS = ("API_KEY", "TOKEN", "SECRET", "PASSWORD", "AUTH")
+API_BASE = "https://api.runpod.io/v2"
+SECRET_MARKERS = ("API_KEY", "APIKEY", "TOKEN", "SECRET", "PASSWORD", "AUTH")
 
 
-def load_env(path: str | None) -> None:
-    if not path:
+class NetworkError(Exception):
+    pass
+
+
+def load_api_key(env_file: str | None) -> None:
+    """Read only RUNPOD_API_KEY, so other secrets in the file stay out of this process."""
+    if os.environ.get("RUNPOD_API_KEY"):
         return
-    env_path = Path(path)
-    if not env_path.exists():
-        return
-    for raw in env_path.read_text().splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#") or "=" not in line:
+    for path in [env_file] if env_file else [".env", "~/.env"]:
+        env_path = Path(path).expanduser()
+        if not env_path.is_file():
             continue
-        key, value = line.split("=", 1)
-        key = key.strip()
-        value = value.strip().strip('"').strip("'")
-        if key and key not in os.environ:
-            os.environ[key] = value
+        for raw in env_path.read_text().splitlines():
+            line = raw.strip()
+            if line.startswith("export "):
+                line = line[len("export "):].lstrip()
+            name, _, value = line.partition("=")
+            if name.strip() == "RUNPOD_API_KEY" and value.strip():
+                os.environ["RUNPOD_API_KEY"] = value.strip().strip("\"'")
+                return
 
 
 def api_key() -> str:
     key = os.environ.get("RUNPOD_API_KEY")
     if not key:
-        raise SystemExit("RUNPOD_API_KEY is not set. Pass --env-file .env or export it.")
+        raise SystemExit("RUNPOD_API_KEY is not set. Export it, or pass --env-file PATH.")
     return key
 
 
@@ -54,14 +59,10 @@ def redact(value: Any) -> Any:
     if isinstance(value, dict):
         out = {}
         for key, item in value.items():
-            key_upper = str(key).upper()
-            if (
-                key_upper in {"KEY", "APIKEY", "API_KEY", "TOKEN", "SECRET", "PASSWORD"}
-                or any(marker in key_upper for marker in SECRET_MARKERS)
-            ):
+            if key == "env" and isinstance(item, dict):
+                out[key] = {name: "<redacted>" for name in item}
+            elif any(marker in str(key).upper() for marker in SECRET_MARKERS):
                 out[key] = "<redacted>"
-            elif str(key).lower() == "env" and isinstance(item, dict):
-                out[key] = {k: "<redacted>" for k in item}
             else:
                 out[key] = redact(item)
         return out
@@ -70,527 +71,439 @@ def redact(value: Any) -> Any:
     return value
 
 
-def request_json(method: str, url: str, body: Any | None = None) -> tuple[int, Any]:
-    data = None
-    headers = {
-        "Authorization": f"Bearer {api_key()}",
-        "Content-Type": "application/json",
-        "User-Agent": "codex-runpod-skill/0.1",
-    }
-    if body is not None:
-        data = json.dumps(body).encode("utf-8")
-    req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            text = resp.read().decode("utf-8")
-            if not text:
-                return resp.status, None
-            try:
-                return resp.status, json.loads(text)
-            except json.JSONDecodeError:
-                return resp.status, text
-    except urllib.error.HTTPError as exc:
-        text = exc.read().decode("utf-8", errors="replace")
-        try:
-            payload: Any = json.loads(text)
-        except json.JSONDecodeError:
-            payload = text
-        return exc.code, {"error": payload}
-
-
-def rest(method: str, path: str, body: Any | None = None) -> tuple[int, Any]:
-    if not path.startswith("/"):
-        path = "/" + path
-    return request_json(method, REST_BASE + path, body)
-
-
-def runpodctl_url() -> str:
-    system = platform.system().lower()
-    machine = platform.machine().lower()
-    if system == "darwin" and machine in {"arm64", "aarch64"}:
-        suffix = "darwin-arm64"
-    elif system == "darwin":
-        suffix = "darwin-amd64"
-    elif system == "linux" and machine in {"arm64", "aarch64"}:
-        suffix = "linux-arm64"
-    elif system == "linux":
-        suffix = "linux-amd64"
-    else:
-        raise SystemExit(f"Unsupported platform for runpodctl auto-download: {system}/{machine}")
-    return f"https://github.com/runpod/runpodctl/releases/latest/download/runpodctl-{suffix}"
-
-
-def ensure_runpodctl(path: str) -> str:
-    target = Path(path).expanduser()
-    if target.exists():
-        return str(target)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    urllib.request.urlretrieve(runpodctl_url(), target)
-    target.chmod(target.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-    return str(target)
-
-
-def graphql(query: str, variables: dict[str, Any] | None = None) -> tuple[int, Any]:
-    body: dict[str, Any] = {"query": query}
-    if variables:
-        body["variables"] = variables
-    return request_json("POST", GRAPHQL_URL, body)
-
-
 def print_json(value: Any) -> None:
     print(json.dumps(redact(value), indent=2, sort_keys=True))
 
 
-def summarize_collection(payload: Any) -> dict[str, Any]:
-    if isinstance(payload, list):
-        return {"type": "list", "count": len(payload), "sample": redact(payload[:3])}
-    if isinstance(payload, dict):
-        for key in ("data", "items", "pods", "networkVolumes", "templates"):
-            if isinstance(payload.get(key), list):
-                return {
-                    "type": f"dict.{key}",
-                    "count": len(payload[key]),
-                    "sample": redact(payload[key][:3]),
-                }
-        return {"type": "dict", "keys": sorted(str(k) for k in payload.keys())[:20]}
-    return {"type": type(payload).__name__, "value": payload}
+def ok(status: int) -> bool:
+    return 200 <= status < 300
+
+
+def build_request(method: str, path: str, body: Any | None = None) -> urllib.request.Request:
+    return urllib.request.Request(
+        API_BASE + path,
+        data=None if body is None else json.dumps(body).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {api_key()}",
+            "Content-Type": "application/json",
+            "User-Agent": "runpod-skill/2.0",
+        },
+        method=method,
+    )
+
+
+def parse_body(raw: bytes) -> Any:
+    text = raw.decode("utf-8", errors="replace")
+    try:
+        return json.loads(text) if text else None
+    except json.JSONDecodeError:
+        return text
+
+
+def request_json(method: str, path: str, body: Any | None = None) -> tuple[int, Any]:
+    try:
+        with urllib.request.urlopen(build_request(method, path, body), timeout=60) as resp:
+            return resp.status, parse_body(resp.read())
+    except urllib.error.HTTPError as exc:
+        return exc.code, parse_body(exc.read())
+    except OSError as exc:  # DNS, TLS, refused connection, timeout
+        raise NetworkError(f"{method} {API_BASE}{path} failed: {exc}") from exc
+
+
+def get_all(path: str, key: str) -> tuple[int, Any]:
+    """GET a list endpoint and follow the pagination cursor."""
+    items: list[Any] = []
+    cursor = ""
+    while True:
+        status, payload = request_json("GET", path + cursor)
+        if not ok(status):
+            return status, payload
+        items += payload.get(key) or []
+        page = payload.get("pagination") or {}
+        if not page.get("hasNextPage"):
+            return status, items
+        cursor = "?cursor=" + urllib.parse.quote(page["nextCursor"], safe="")
+
+
+def finish(status: int, payload: Any) -> int:
+    print_json({"status": status, "payload": payload})
+    return 0 if ok(status) else 2
+
+
+# --- read-only commands ---------------------------------------------------------------
 
 
 def cmd_smoke(_args: argparse.Namespace) -> int:
-    checks: list[dict[str, Any]] = []
-
-    for name, method, path in [
-        ("rest_openapi", "GET", "/openapi.json"),
-        ("pods", "GET", "/pods"),
-        ("templates", "GET", "/templates"),
-        ("networkvolumes", "GET", "/networkvolumes"),
+    """Print counts only: the output is safe to paste."""
+    checks = []
+    for path, key in [
+        ("/pods", "pods"),
+        ("/network-volumes", "networkVolumes"),
+        ("/templates", "templates"),
+        ("/serverless", "endpoints"),
+        ("/catalog/gpus", "gpus"),
+        ("/catalog/datacenters", "dataCenters"),
     ]:
-        status, payload = rest(method, path)
-        checks.append({
-            "name": name,
-            "status": status,
-            "ok": 200 <= status < 300,
-            "summary": summarize_collection(payload),
-        })
+        status, payload = get_all(path, key)
+        checks.append({"path": path, "status": status, "count": len(payload) if ok(status) else None})
+    good = all(ok(check["status"]) for check in checks)
+    print_json({"ok": good, "checks": checks})
+    return 0 if good else 2
 
-    status, payload = graphql(
-        """
-        query {
-          gpuTypes {
-            id
-            displayName
-            memoryInGb
-            secureCloud
-            communityCloud
-          }
-        }
-        """
-    )
-    gpu_items = []
-    if isinstance(payload, dict):
-        gpu_items = payload.get("data", {}).get("gpuTypes", []) or []
-    checks.append({
-        "name": "graphql_gpuTypes",
-        "status": status,
-        "ok": 200 <= status < 300 and bool(gpu_items),
-        "summary": {"count": len(gpu_items), "sample": redact(gpu_items[:5])},
-    })
 
-    print_json({"ok": all(item["ok"] for item in checks), "checks": checks})
-    return 0 if all(item["ok"] for item in checks) else 2
+def cmd_list(args: argparse.Namespace) -> int:
+    status, payload = get_all(args.path, args.key)
+    if not ok(status):
+        return finish(status, payload)
+    print_json({"status": status, "count": len(payload), args.key: payload})
+    return 0
 
 
 def cmd_get(args: argparse.Namespace) -> int:
-    status, payload = rest("GET", args.path)
-    print_json({"status": status, "payload": payload})
-    return 0 if 200 <= status < 300 else 2
+    return finish(*request_json("GET", args.path.format(id=getattr(args, "pod_id", ""))))
 
 
-def cmd_collection(path: str):
-    def _run(_args: argparse.Namespace) -> int:
-        status, payload = rest("GET", path)
-        print_json({"status": status, "summary": summarize_collection(payload), "payload": payload})
-        return 0 if 200 <= status < 300 else 2
-    return _run
-
-
-def cmd_gpu_types(_args: argparse.Namespace) -> int:
-    status, payload = graphql(
-        """
-        query {
-          gpuTypes {
-            id
-            displayName
-            memoryInGb
-            secureCloud
-            communityCloud
-          }
-        }
-        """
-    )
-    print_json({"status": status, "payload": payload})
-    return 0 if 200 <= status < 300 else 2
+def cmd_openapi(args: argparse.Namespace) -> int:
+    status, payload = request_json("GET", "/openapi.json")
+    if not ok(status):
+        return finish(status, payload)
+    text = json.dumps(payload, indent=2, sort_keys=True)
+    if args.output:
+        Path(args.output).write_text(text)
+        print(args.output)
+    else:
+        print(text)
+    return 0
 
 
 def cmd_cheap_gpus(args: argparse.Namespace) -> int:
-    status, payload = graphql(
-        """
-        query {
-          gpuTypes {
-            id
-            displayName
-            memoryInGb
-            secureCloud
-            communityCloud
-            securePrice
-            communityPrice
-            secureSpotPrice
-            communitySpotPrice
-          }
-        }
-        """
-    )
-    if not (200 <= status < 300):
-        print_json({"status": status, "payload": payload})
-        return 2
-
-    gpu_types = []
-    if isinstance(payload, dict):
-        gpu_types = payload.get("data", {}).get("gpuTypes", []) or []
-
-    rows: list[dict[str, Any]] = []
-    for gpu in gpu_types:
-        if gpu.get("id") == "unknown":
-            continue
-        memory = gpu.get("memoryInGb") or 0
-        if memory < args.min_vram:
-            continue
-
-        candidates = [
-            ("community", gpu.get("communityCloud"), gpu.get("communityPrice")),
-            ("secure", gpu.get("secureCloud"), gpu.get("securePrice")),
-        ]
-        if args.include_spot:
-            candidates.extend([
-                ("community-spot", gpu.get("communityCloud"), gpu.get("communitySpotPrice")),
-                ("secure-spot", gpu.get("secureCloud"), gpu.get("secureSpotPrice")),
-            ])
-
-        for cloud, enabled, price in candidates:
-            if args.cloud != "any" and not cloud.startswith(args.cloud):
+    rows = []
+    for cloud in ("SECURE", "COMMUNITY") if args.cloud == "any" else (args.cloud.upper(),):
+        query = {"include": "AVAILABILITY", "product": "POD", "cloud": cloud, "count": args.count}
+        if args.min_cuda:
+            query["minCudaVersion"] = args.min_cuda
+        status, payload = request_json("GET", "/catalog/gpus?" + urllib.parse.urlencode(query))
+        if not ok(status):
+            return finish(status, payload)
+        tier = cloud.lower()
+        for gpu in payload["gpus"]:
+            stock = gpu.get("availability") or "NONE"
+            # The catalog has placeholder prices for tiers that do not offer the GPU.
+            if not gpu[tier] or gpu["maxCount"][tier] < args.count or gpu["memory"] < args.min_vram:
                 continue
-            if enabled is not True or not isinstance(price, (int, float)) or price <= 0:
+            if args.in_stock and stock == "NONE":
                 continue
             rows.append({
-                "gpu_id": gpu.get("id"),
-                "display_name": gpu.get("displayName"),
-                "memory_gb": memory,
+                "gpu_id": gpu["id"],
+                "vram_gb": gpu["memory"],
                 "cloud": cloud,
-                "usd_per_gpu_hour": price,
+                "usd_per_gpu_hour": gpu["price"][tier],
+                "stock": stock,
+                "data_centers": [dc["id"] for dc in gpu.get("dataCenters") or []],
             })
-
-    rows.sort(key=lambda item: (item["usd_per_gpu_hour"], item["memory_gb"], item["gpu_id"]))
+    rows.sort(key=lambda row: (row["usd_per_gpu_hour"], row["vram_gb"], row["gpu_id"]))
     print_json({
-        "status": status,
+        "note": "List prices. Stock is a snapshot, not a reservation: a create can still fail.",
         "count": len(rows),
-        "note": "Sorted by advertised price. This query does not prove live capacity; pod creation can still fail if no machine is available.",
         "items": rows[:args.limit],
     })
     return 0
 
 
 def cmd_datacenter_availability(args: argparse.Namespace) -> int:
-    tool = ensure_runpodctl(args.runpodctl)
-    env = os.environ.copy()
-    env.setdefault("HOME", "/tmp/runpodctl-home")
-    proc = subprocess.run(
-        [tool, "datacenter", "list"],
-        check=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        env=env,
-    )
-    rows = json.loads(proc.stdout)
-
-    dc_filter = {item.upper() for item in args.datacenter or []}
-    gpu_filters = [item.lower() for item in args.gpu or []]
-    filtered: list[dict[str, Any]] = []
-    for dc in rows:
-        if dc_filter and str(dc.get("id", "")).upper() not in dc_filter:
+    status, payload = request_json(
+        "GET", "/catalog/datacenters?include=GPU_AVAILABILITY,CPU_AVAILABILITY")
+    if not ok(status):
+        return finish(status, payload)
+    wanted = {item.upper() for item in args.datacenter or []}
+    terms = [item.lower() for item in args.gpu or []]
+    rows = []
+    for dc in payload["dataCenters"]:
+        if wanted and dc["id"].upper() not in wanted:
             continue
-        hits = []
-        for gpu in dc.get("gpuAvailability") or []:
-            haystack = f"{gpu.get('displayName', '')} {gpu.get('gpuId', '')}".lower()
-            if gpu_filters and not any(term in haystack for term in gpu_filters):
+        gpus = dc.get("gpuAvailability") or []
+        cpus = dc.get("cpuAvailability") or []
+        if terms:
+            gpus = [g for g in gpus if any(t in f"{g['name']} {g['id']}".lower() for t in terms)]
+            cpus = []
+            if not gpus:
                 continue
-            hits.append(gpu)
-        if gpu_filters and not hits:
-            continue
-        filtered.append({**dc, "gpuAvailability": hits if gpu_filters else dc.get("gpuAvailability", [])})
-
+        rows.append({**dc, "gpuAvailability": gpus, "cpuAvailability": cpus})
     if args.json:
-        print_json(filtered)
+        print_json(rows)
         return 0
-
-    for dc in filtered:
-        print(f"{dc.get('id')} ({dc.get('location', 'unknown')})")
-        for gpu in dc.get("gpuAvailability") or []:
-            status = gpu.get("stockStatus") or "-"
-            print(f"  {status:6} {gpu.get('displayName')} [{gpu.get('gpuId')}]")
+    if not rows:
+        print("No data center matches.")
+    for dc in rows:
+        print(f"{dc['id']} ({dc['region']}) network volumes: {', '.join(dc['networkVolumeTypes']) or 'none'}")
+        for item in dc["gpuAvailability"] + dc["cpuAvailability"]:
+            print(f"  {item['availability']:6} {item['name']} [{item['id']}]")
     return 0
 
 
-def bootstrap_start_cmd(repo: str, script_path: str) -> list[str]:
-    api_url = f"https://api.github.com/repos/{repo}/contents/{script_path}"
-    raw_url = f"https://raw.githubusercontent.com/{repo}/main/{script_path}"
-    script = f"""set -e
-export DEBIAN_FRONTEND=noninteractive NONINTERACTIVE=1
-mkdir -p /workspace /run/sshd /root/.ssh
-if command -v apt-get >/dev/null 2>&1; then
-  apt-get update -qq || true
-  apt-get install -y -qq ca-certificates curl openssh-server >/dev/null || true
-fi
-if [ -n "${{PUBLIC_KEY:-}}" ]; then
-  printf '%s\\n' "$PUBLIC_KEY" > /root/.ssh/authorized_keys
-  chmod 700 /root/.ssh
-  chmod 600 /root/.ssh/authorized_keys
-fi
-/usr/sbin/sshd || true
-if [ -n "${{GITHUB_TOKEN:-}}" ]; then
-  curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" -H "Accept: application/vnd.github.v3.raw" \\
-    {api_url} -o /workspace/pod_bootstrap.sh || true
-fi
-if [ ! -s /workspace/pod_bootstrap.sh ]; then
-  curl -fsSL {raw_url} -o /workspace/pod_bootstrap.sh
-fi
-bash /workspace/pod_bootstrap.sh pod 2>&1 | tee /workspace/bootstrap.log
-sleep infinity
-"""
-    return ["bash", "-lc", script]
-
-
-def read_public_key(path: str) -> str:
-    key_path = Path(path).expanduser()
-    if not key_path.exists():
-        return ""
-    return key_path.read_text().strip()
-
-
-def github_token_from_gh() -> str:
+def cmd_logs(args: argparse.Namespace) -> int:
+    """The endpoint is an endless event stream. Without --follow, stop when it goes quiet."""
+    query = {"tail": args.tail}
+    if args.source:
+        query["source"] = args.source
+    req = build_request("GET", f"/pods/{args.pod_id}/logs?" + urllib.parse.urlencode(query))
     try:
-        return subprocess.check_output(["gh", "auth", "token"], text=True, timeout=15).strip()
-    except Exception:
-        return ""
+        with urllib.request.urlopen(req, timeout=None if args.follow else args.max_wait) as resp:
+            last_line = time.monotonic()
+            for raw in resp:
+                if raw.startswith(b"data:"):
+                    event = parse_body(raw[len(b"data:"):].strip())
+                    print(f"{event.get('ts', '')} [{event.get('source')}] {event.get('line')}"
+                          if isinstance(event, dict) else event, flush=True)
+                    last_line = time.monotonic()
+                elif not args.follow and time.monotonic() - last_line > args.max_wait:
+                    break
+    except urllib.error.HTTPError as exc:
+        return finish(exc.code, parse_body(exc.read()))
+    except socket.timeout:
+        pass  # quiet for --max-wait seconds: the replay is complete
+    except urllib.error.URLError as exc:
+        raise NetworkError(f"log stream failed: {exc}") from exc
+    return 0
 
 
-def cmd_create_cpu_pod(args: argparse.Namespace) -> int:
-    payload: dict[str, Any] = {
-        "name": args.name,
-        "computeType": "CPU",
-        "cpuFlavorIds": args.cpu_flavor,
-        "cpuFlavorPriority": args.cpu_flavor_priority,
-        "vcpuCount": args.vcpu_count,
-        "cloudType": args.cloud_type,
-        "dataCenterIds": args.datacenter,
-        "dataCenterPriority": args.datacenter_priority,
-        "imageName": args.image,
-        "containerDiskInGb": args.container_disk_gb,
-        "volumeMountPath": args.volume_mount_path,
-        "ports": args.port,
-        "env": {},
-        "dockerStartCmd": bootstrap_start_cmd(args.repo, args.script_path),
-    }
-    if args.network_volume_id:
-        payload["networkVolumeId"] = args.network_volume_id
-    else:
-        payload["volumeInGb"] = args.volume_gb
-
-    if not args.no_ssh_key:
-        public_key = read_public_key(args.public_key_file)
-        if public_key:
-            payload["env"]["PUBLIC_KEY"] = public_key
-
-    token = ""
-    if args.github_token_from_gh:
-        token = github_token_from_gh()
-    if not token:
-        token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or ""
-    if token and not args.no_github_token:
-        payload["env"]["GITHUB_TOKEN"] = token
-
-    if args.dry_run:
-        print_json({"path": "/pods", "payload": payload})
-        return 0
-
-    require_yes(args)
-    status, body = rest("POST", "/pods", payload)
-    print_json({"status": status, "payload": body})
-    return 0 if 200 <= status < 300 else 2
-
-
-def ssh_target(payload: dict[str, Any], internal_port: str = "22") -> dict[str, Any]:
-    mappings = payload.get("portMappings") or {}
-    public_port = mappings.get(internal_port) or mappings.get(int(internal_port)) if isinstance(mappings, dict) else None
-    return {
-        "publicIp": payload.get("publicIp"),
-        "publicPort": public_port,
-        "ssh": f"ssh -i ~/.ssh/id_ed25519 -p {public_port} root@{payload.get('publicIp')}"
-        if payload.get("publicIp") and public_port else None,
-    }
+def ssh_answers(host: str, port: int) -> bool:
+    """A port mapping can exist before sshd listens, so check for the SSH banner."""
+    try:
+        with socket.create_connection((host, port), timeout=5) as conn:
+            return conn.recv(4) == b"SSH-"
+    except OSError:
+        return False
 
 
 def cmd_wait_pod(args: argparse.Namespace) -> int:
     deadline = time.monotonic() + args.timeout
-    last: Any = None
     while True:
-        status, payload = rest("GET", f"/pods/{args.pod_id}")
-        last = payload
-        if 200 <= status < 300 and isinstance(payload, dict):
-            target = ssh_target(payload, args.internal_port)
-            ready = bool(target.get("publicIp") and target.get("publicPort"))
-            if ready:
-                print_json({"status": status, "ready": True, "pod": payload, "target": target})
+        try:
+            status, pod = request_json("GET", f"/pods/{args.pod_id}")
+        except NetworkError as exc:
+            status, pod = 0, {"error": str(exc)}
+        if 400 <= status < 500 and status != 429:
+            return finish(status, pod)
+        if ok(status):
+            direct = pod["ssh"]["direct"] or {}
+            result = {"id": pod["id"], "status": pod["status"], "ssh": pod["ssh"]}
+            if pod["status"] == "RUNNING" and direct and ssh_answers(direct["host"], direct["port"]):
+                print_json({"ready": True, **result})
                 return 0
+            if pod["status"] in ("EXITED", "ERROR", "TERMINATED"):
+                print_json({"ready": False, **result})
+                return 2
+        else:
+            result = {"http_status": status, "payload": pod}
         if time.monotonic() >= deadline:
-            print_json({"status": status, "ready": False, "pod": last})
+            print_json({"ready": False, "hint": "read the pod's system logs: logs POD_ID --source system", **result})
             return 2
         time.sleep(args.interval)
 
 
+# --- commands that change resources ---------------------------------------------------
+
+
 def require_yes(args: argparse.Namespace) -> None:
-    if not getattr(args, "yes", False):
-        raise SystemExit("Refusing mutation without --yes. Confirm the target and cost first.")
+    if not args.yes:
+        raise SystemExit("Refusing to change anything without --yes. Confirm the target and the cost first.")
 
 
-def cmd_mutate_pod(args: argparse.Namespace) -> int:
+def create_pod(args: argparse.Namespace, payload: dict[str, Any]) -> int:
+    if not payload.get("stopAt") and not payload.get("queue"):
+        print("note: no stopAt in the body, so this pod bills until it is stopped", file=sys.stderr)
+    if args.dry_run:
+        print_json({"path": "/pods", "payload": payload})
+        return 0
     require_yes(args)
-    status, payload = rest("POST", f"/pods/{args.pod_id}/{args.action}")
-    print_json({"status": status, "payload": payload})
-    return 0 if 200 <= status < 300 else 2
+    return finish(*request_json("POST", "/pods", payload))
+
+
+def cmd_create_pod(args: argparse.Namespace) -> int:
+    return create_pod(args, json.loads(Path(args.payload_json).read_text()))
+
+
+def bootstrap_cmd(repo: str, script_path: str) -> list[str]:
+    """Run a script from GitHub in the background, then the normal start of an official image.
+
+    /start.sh starts sshd and keeps the container alive, so SSH works even if the script fails.
+    """
+    url = f"https://api.github.com/repos/{urllib.parse.quote(repo)}/contents/{urllib.parse.quote(script_path)}"
+    return ["bash", "-c", f"""(
+  auth=()
+  if [ -n "$GITHUB_TOKEN" ]; then auth=(-H "Authorization: Bearer $GITHUB_TOKEN"); fi
+  curl -fsSL "${{auth[@]}}" -H "Accept: application/vnd.github.raw+json" {shlex.quote(url)} -o /root/bootstrap.sh \\
+    && bash /root/bootstrap.sh && echo "bootstrap: done" || echo "bootstrap: FAILED"
+) &
+exec /start.sh"""]
+
+
+def cmd_create_cpu_pod(args: argparse.Namespace) -> int:
+    env = {}
+    for pair in args.env or []:
+        name, sep, value = pair.partition("=")
+        if not sep:
+            raise SystemExit(f"--env needs NAME=VALUE, got {name!r}")
+        env[name] = value
+    if args.github_token_from_gh:
+        env["GITHUB_TOKEN"] = subprocess.check_output(["gh", "auth", "token"], text=True, timeout=15).strip()
+
+    payload: dict[str, Any] = {
+        "name": args.name,
+        "image": args.image,
+        "cloud": "SECURE",
+        "cpu": {"id": args.cpu_flavor, "vcpuCount": args.vcpu_count},
+        "disk": args.container_disk_gb,
+        "ports": args.port or ["22/tcp"],
+        "startSsh": True,
+        "env": env,
+    }
+    if args.datacenter:
+        payload["dataCenterIds"] = args.datacenter
+    if args.network_volume_id:
+        if not args.datacenter:
+            raise SystemExit("--network-volume-id needs --datacenter: the pod must be in the volume's data center")
+        payload["mounts"] = {"network": [{"volumeId": args.network_volume_id, "path": args.volume_mount_path}]}
+    else:
+        print("note: no network volume, so nothing on this pod survives a stop", file=sys.stderr)
+    if args.repo:
+        payload["cmd"] = bootstrap_cmd(args.repo, args.script_path)
+    if args.stop_at:
+        payload["stopAt"] = args.stop_at
+    return create_pod(args, payload)
+
+
+def cmd_pod_action(args: argparse.Namespace) -> int:
+    require_yes(args)
+    body = {"action": args.action}
+    if getattr(args, "stop_at", None):
+        body["stopAt"] = args.stop_at
+    return finish(*request_json("POST", f"/pods/{args.pod_id}/action", body))
 
 
 def cmd_delete_pod(args: argparse.Namespace) -> int:
     require_yes(args)
-    status, payload = rest("DELETE", f"/pods/{args.pod_id}")
-    print_json({"status": status, "payload": payload})
-    return 0 if 200 <= status < 300 else 2
+    status, payload = request_json("DELETE", f"/pods/{args.pod_id}")
+    if not ok(status):
+        return finish(status, payload)
+    check, pod = request_json("GET", f"/pods/{args.pod_id}")
+    print_json({
+        "status": status,
+        "confirmed_gone": check == 404,
+        "pod_status_after": pod.get("status") if ok(check) else None,
+    })
+    return 0
 
 
-def load_payload(path: str) -> Any:
-    return json.loads(Path(path).read_text())
-
-
-def cmd_create(args: argparse.Namespace) -> int:
+def cmd_create_volume(args: argparse.Namespace) -> int:
     require_yes(args)
-    payload = load_payload(args.payload_json)
-    status, body = rest("POST", args.path, payload)
-    print_json({"status": status, "payload": body})
-    return 0 if 200 <= status < 300 else 2
-
-
-def cmd_openapi(args: argparse.Namespace) -> int:
-    status, payload = rest("GET", "/openapi.json")
-    if args.output:
-        Path(args.output).write_text(json.dumps(payload, indent=2, sort_keys=True))
-        print(args.output)
-    else:
-        print_json({"status": status, "payload": payload})
-    return 0 if 200 <= status < 300 else 2
+    return finish(*request_json("POST", "/network-volumes", json.loads(Path(args.payload_json).read_text())))
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Runpod REST/GraphQL helper")
-    parser.add_argument("--env-file", default=".env", help="Optional .env file to load")
+    parser = argparse.ArgumentParser(description="Runpod REST API v2 helper")
+    parser.add_argument("--env-file", help="File with RUNPOD_API_KEY (default: .env, then ~/.env)")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    sub.add_parser("smoke", help="Read-only API smoke test").set_defaults(func=cmd_smoke)
-    sub.add_parser("list-pods", help="GET /pods").set_defaults(func=cmd_collection("/pods"))
-    sub.add_parser("list-volumes", help="GET /networkvolumes").set_defaults(func=cmd_collection("/networkvolumes"))
-    sub.add_parser("list-templates", help="GET /templates").set_defaults(func=cmd_collection("/templates"))
-    sub.add_parser("gpu-types", help="GraphQL gpuTypes query").set_defaults(func=cmd_gpu_types)
-    cheap_gpus = sub.add_parser("cheap-gpus", help="Read-only cheapest GPU price view")
-    cheap_gpus.add_argument("--limit", type=int, default=15)
-    cheap_gpus.add_argument("--min-vram", type=int, default=0, help="Minimum GPU memory in GB")
-    cheap_gpus.add_argument("--cloud", choices=("any", "community", "secure"), default="any")
-    cheap_gpus.add_argument("--include-spot", action="store_true")
-    cheap_gpus.set_defaults(func=cmd_cheap_gpus)
+    def add(name: str, func: Any, help_text: str, **defaults: Any) -> argparse.ArgumentParser:
+        p = sub.add_parser(name, help=help_text)
+        p.set_defaults(func=func, **defaults)
+        return p
 
-    availability = sub.add_parser("datacenter-availability", help="Live datacenter GPU stock via runpodctl")
-    availability.add_argument("--runpodctl", default="/tmp/runpodctl")
-    availability.add_argument("--datacenter", "-d", action="append", help="Filter to datacenter ID")
-    availability.add_argument("--gpu", "-g", action="append", help="Case-insensitive GPU name/id substring")
-    availability.add_argument("--json", action="store_true")
-    availability.set_defaults(func=cmd_datacenter_availability)
+    add("smoke", cmd_smoke, "Check that the API answers; prints counts only")
+    add("list-pods", cmd_list, "GET /pods", path="/pods", key="pods")
+    add("list-volumes", cmd_list, "GET /network-volumes", path="/network-volumes", key="networkVolumes")
+    add("list-templates", cmd_list, "GET /templates", path="/templates", key="templates")
+    add("list-endpoints", cmd_list, "GET /serverless", path="/serverless", key="endpoints")
+    add("gpu-types", cmd_get, "GET /catalog/gpus", path="/catalog/gpus")
+    add("cpu-types", cmd_get, "CPU flavors with price and stock",
+        path="/catalog/cpus?include=AVAILABILITY&product=POD")
+    add("balance", cmd_get, "GET /billing/balance", path="/billing/balance")
 
-    get_pod = sub.add_parser("get-pod", help="GET /pods/{pod_id}")
-    get_pod.add_argument("pod_id")
-    get_pod.set_defaults(func=lambda args: cmd_get(argparse.Namespace(path=f"/pods/{args.pod_id}")))
+    p = add("cheap-gpus", cmd_cheap_gpus, "GPUs sorted by price, with live stock")
+    p.add_argument("--limit", type=int, default=15)
+    p.add_argument("--min-vram", type=int, default=0, help="Minimum VRAM in GB")
+    p.add_argument("--count", type=int, default=1, help="GPUs on one pod")
+    p.add_argument("--min-cuda", help="Lowest host CUDA version, e.g. 12.8")
+    p.add_argument("--cloud", choices=("any", "community", "secure"), default="any")
+    p.add_argument("--in-stock", action="store_true", help="Hide GPUs without stock")
 
-    wait_pod = sub.add_parser("wait-pod", help="Poll a pod until public IP and SSH port mapping exist")
-    wait_pod.add_argument("pod_id")
-    wait_pod.add_argument("--internal-port", default="22")
-    wait_pod.add_argument("--interval", type=float, default=10)
-    wait_pod.add_argument("--timeout", type=float, default=300)
-    wait_pod.set_defaults(func=cmd_wait_pod)
+    p = add("datacenter-availability", cmd_datacenter_availability, "Live GPU and CPU stock per data center")
+    p.add_argument("--datacenter", "-d", action="append", help="Data center ID (repeatable)")
+    p.add_argument("--gpu", "-g", action="append", help="Part of a GPU name or ID (repeatable)")
+    p.add_argument("--json", action="store_true")
 
-    openapi = sub.add_parser("openapi", help="GET /openapi.json")
-    openapi.add_argument("--output")
-    openapi.set_defaults(func=cmd_openapi)
+    p = add("openapi", cmd_openapi, "GET /openapi.json")
+    p.add_argument("--output")
 
-    for action in ("start", "stop", "restart", "reset"):
-        p = sub.add_parser(f"{action}-pod", help=f"POST /pods/{{pod_id}}/{action}")
+    p = add("get-pod", cmd_get, "GET /pods/{id}", path="/pods/{id}")
+    p.add_argument("pod_id")
+
+    p = add("wait-pod", cmd_wait_pod, "Wait until the pod's public SSH port answers")
+    p.add_argument("pod_id")
+    p.add_argument("--interval", type=float, default=10)
+    p.add_argument("--timeout", type=float, default=600)
+
+    p = add("logs", cmd_logs, "Print recent container and system logs")
+    p.add_argument("pod_id")
+    p.add_argument("--source", choices=("container", "system"))
+    p.add_argument("--tail", type=int, default=100)
+    p.add_argument("--follow", "-f", action="store_true")
+    p.add_argument("--max-wait", type=float, default=5, help="Seconds of silence before exit without --follow")
+
+    for action in ("start", "stop", "restart"):
+        p = add(f"{action}-pod", cmd_pod_action, f"{action.capitalize()} a pod (needs --yes)", action=action)
         p.add_argument("pod_id")
         p.add_argument("--yes", action="store_true")
-        p.set_defaults(action=action, func=cmd_mutate_pod)
+        if action == "start":
+            p.add_argument("--stop-at", help="RFC 3339 time; every stop clears the old one")
 
-    delete_pod = sub.add_parser("delete-pod", help="DELETE /pods/{pod_id}")
-    delete_pod.add_argument("pod_id")
-    delete_pod.add_argument("--yes", action="store_true")
-    delete_pod.set_defaults(func=cmd_delete_pod)
+    p = add("delete-pod", cmd_delete_pod, "Terminate a pod for good (needs --yes)")
+    p.add_argument("pod_id")
+    p.add_argument("--yes", action="store_true")
 
-    create_pod = sub.add_parser("create-pod", help="POST /pods with payload JSON")
-    create_pod.add_argument("payload_json")
-    create_pod.add_argument("--yes", action="store_true")
-    create_pod.set_defaults(path="/pods", func=cmd_create)
+    p = add("create-pod", cmd_create_pod, "POST /pods with a JSON file (needs --yes)")
+    p.add_argument("payload_json")
+    p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--yes", action="store_true")
 
-    create_cpu = sub.add_parser("create-cpu-pod", help="Create a CPU pod with bootstrap-friendly defaults")
-    create_cpu.add_argument("--name", default="runpod-cpu-bootstrap")
-    create_cpu.add_argument("--datacenter", action="append", required=True, help="Datacenter ID, e.g. US-CA-2")
-    create_cpu.add_argument("--datacenter-priority", choices=("availability", "custom"), default="custom")
-    create_cpu.add_argument("--cpu-flavor", action="append", default=["cpu3g"], help="CPU flavor ID, e.g. cpu3g")
-    create_cpu.add_argument("--cpu-flavor-priority", choices=("availability", "custom"), default="custom")
-    create_cpu.add_argument("--vcpu-count", type=int, default=2)
-    create_cpu.add_argument("--cloud-type", choices=("SECURE", "COMMUNITY"), default="SECURE")
-    create_cpu.add_argument("--image", default="runpod/base:0.4.0-cuda11.8.0")
-    create_cpu.add_argument("--container-disk-gb", type=int, default=20)
-    create_cpu.add_argument("--network-volume-id", help="Attach an existing network volume")
-    create_cpu.add_argument("--volume-gb", type=int, default=20, help="Local pod volume size if no network volume is attached")
-    create_cpu.add_argument("--volume-mount-path", default="/workspace")
-    create_cpu.add_argument("--port", action="append", default=["22/tcp", "8888/http"])
-    create_cpu.add_argument("--public-key-file", default="~/.ssh/id_ed25519.pub")
-    create_cpu.add_argument("--no-ssh-key", action="store_true")
-    create_cpu.add_argument("--github-token-from-gh", action="store_true")
-    create_cpu.add_argument("--no-github-token", action="store_true")
-    create_cpu.add_argument("--repo", default="OWNER/REPO")
-    create_cpu.add_argument("--script-path", default="code/scripts/pod_bootstrap.sh")
-    create_cpu.add_argument("--dry-run", action="store_true")
-    create_cpu.add_argument("--yes", action="store_true")
-    create_cpu.set_defaults(func=cmd_create_cpu_pod)
+    p = add("create-cpu-pod", cmd_create_cpu_pod, "Create a CPU pod with SSH (needs --yes)")
+    p.add_argument("--name", default="cpu-pod")
+    p.add_argument("--datacenter", action="append", help="Data center ID (repeatable)")
+    p.add_argument("--cpu-flavor", default="cpu3g", help="From cpu-types")
+    p.add_argument("--vcpu-count", type=int, default=2, help="Power of two")
+    p.add_argument("--image", default="runpod/base:1.0.2-ubuntu2404")
+    p.add_argument("--container-disk-gb", type=int, default=20, help="The flavor caps this per vCPU")
+    p.add_argument("--network-volume-id")
+    p.add_argument("--volume-mount-path", default="/workspace")
+    p.add_argument("--port", action="append", help="e.g. 8888/http (repeatable; replaces the default 22/tcp)")
+    p.add_argument("--env", action="append", metavar="NAME=VALUE",
+                   help="Repeatable. For secrets use 'NAME={{ RUNPOD_SECRET_name }}'")
+    p.add_argument("--stop-at", help="RFC 3339 time for an automatic stop")
+    p.add_argument("--repo", help="OWNER/NAME on GitHub that holds a bootstrap script (official images only)")
+    p.add_argument("--script-path", default="bootstrap.sh", help="Path of the script in --repo")
+    p.add_argument("--github-token-from-gh", action="store_true",
+                   help="Store your gh token as plain text in the pod's env, for a private --repo")
+    p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--yes", action="store_true")
 
-    create_vol = sub.add_parser("create-volume", help="POST /networkvolumes with payload JSON")
-    create_vol.add_argument("payload_json")
-    create_vol.add_argument("--yes", action="store_true")
-    create_vol.set_defaults(path="/networkvolumes", func=cmd_create)
+    p = add("create-volume", cmd_create_volume, "POST /network-volumes with a JSON file (needs --yes)")
+    p.add_argument("payload_json")
+    p.add_argument("--yes", action="store_true")
 
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = build_parser()
-    args = parser.parse_args(argv)
-    load_env(args.env_file)
-    return int(args.func(args))
+    args = build_parser().parse_args(argv)
+    load_api_key(args.env_file)
+    try:
+        return args.func(args)
+    except NetworkError as exc:
+        print(f"{exc}\nIf this was a create, start or delete, it may still have worked: list first, then retry.",
+              file=sys.stderr)
+        return 3
 
 
 if __name__ == "__main__":
