@@ -1,6 +1,6 @@
 ---
 name: quiz
-description: Quiz Peter on a change or result before he merges or reports it. Only when he types /quiz.
+description: Quiz Peter on a change or result before it is merged or reported. Only when Peter asks for the quiz by name (/quiz or $quiz).
 disable-model-invocation: true
 ---
 

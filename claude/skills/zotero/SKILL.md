@@ -15,7 +15,7 @@ BASE="https://api.zotero.org/users/${ZOTERO_LIBRARY_ID}"
 AUTH=(-H "Zotero-API-Key: ${ZOTERO_API_KEY}")
 ```
 
-An item key is 8 uppercase alphanumeric characters (e.g. `ABCD1234`). If `$ARGUMENTS` matches that pattern, treat it as a key; otherwise search.
+An item key is 8 uppercase alphanumeric characters (e.g. `ABCD1234`). If the request is just a string in that pattern, treat it as a key; otherwise search.
 
 ### Search items
 

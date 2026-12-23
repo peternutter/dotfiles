@@ -176,7 +176,7 @@ the labs and hyperscalers document lifecycle and never state serving precision; 
 the reverse — and 31% of sampled endpoints decline to declare a quantization at all.
 
 So there is no "best provider" to hand over, and choosing one silently for the researcher hides a
-tradeoff that is theirs. **Ask them** (`AskUserQuestion`), then map the answer to a config:
+tradeoff that is theirs. **Ask them**, then map the answer to a config:
 
 | If they prioritize… | Then | Because |
 | --- | --- | --- |
@@ -308,7 +308,7 @@ classify any mistakes against the taxonomy (`M1..M12`, below).
 
 ### Step 1 — Run the bundled static scanner (first pass)
 ```bash
-SCANNER=~/.claude/skills/use-openrouter-safely/scripts/audit_openrouter.py
+SCANNER=<this skill's folder>/scripts/audit_openrouter.py
 uv run "$SCANNER" <repo_path>        # human-readable
 uv run "$SCANNER" <repo_path> --json # machine-readable, exits 1 on High findings
 ```

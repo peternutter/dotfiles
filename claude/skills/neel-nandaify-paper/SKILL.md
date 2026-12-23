@@ -29,7 +29,7 @@ Do **not** use for one-off editing passes (use direct edits) or non-research wri
 Copy `CHECKLIST_TEMPLATE.md` (next to this SKILL.md) into the paper directory as `paper_writing_checklist.md`:
 
 ```bash
-cp ~/.claude/skills/neel-nandaify-paper/CHECKLIST_TEMPLATE.md <paper-dir>/paper_writing_checklist.md
+cp <this skill's folder>/CHECKLIST_TEMPLATE.md <paper-dir>/paper_writing_checklist.md
 ```
 
 Then add a project-specific **§13 Project-specific cross-cutting checks** at the bottom — see the dedicated section below for examples. The Nanda checklist (§1–§12) is project-agnostic; §13 is where you encode this project's conventions (bib pipeline, macro pipeline, etc.).
@@ -95,11 +95,11 @@ A bullet may carry multiple anchors if it spans several sentences:
 - **Bibliography pipeline.** Every `\cite{}` resolves to an entry in `refs.bib` generated from a script (no hand-typed `\bibitem`s, no fabricated metadata). Pair with the `bibliography-from-ids` skill.
 - **Macro pipeline.** Every prose number resolves to a `\newcommand` in a generated macros file (no hand-typed numbers in prose). Pair with the `import-content` skill.
 - **Citation-claim verification.** Every cited claim has been checked against the cited paper. Pair with the `verify-citation-claims` skill.
-- **Project-specific dialect bans.** E.g. "no use of deprecated metric key X anywhere in prose," "no 'multi-pass' framing," etc. — usually mirrors something in the project's CLAUDE.md.
+- **Project-specific dialect bans.** E.g. "no use of deprecated metric key X anywhere in prose," "no 'multi-pass' framing," etc. — usually mirrors something in the project's CLAUDE.md or AGENTS.md.
 - **Test suite.** `pytest` (or equivalent) passes, including any tests that guard the macro / bib pipelines.
 - **Generated-figure freshness.** Every figure in the paper directory was generated from a script in `scripts/` and the script is checked in.
 
-If a §13 item exists in multiple projects, consider promoting it to a skill or to the user-level CLAUDE.md rather than duplicating the rule.
+If a §13 item exists in multiple projects, consider promoting it to a skill or to the global instructions rather than duplicating the rule.
 
 ## Discipline standard
 

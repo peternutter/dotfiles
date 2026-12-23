@@ -55,7 +55,7 @@ or html); figure syntax `![*caption*](figs/fig_x.png){#fig-x}`, cross-ref `@fig-
   plotted and how to read it (higher/lower = better). Do NOT stack a matplotlib
   suptitle + axes titles + a figure footnote + a Quarto caption + a text repeat — keep the PNG
   visually minimal (axis labels, in-panel legend if needed) and put the explanation in the caption.
-- **LOOK at every rendered PNG** (Read the file) before calling it done: legend legible and not
+- **LOOK at every rendered PNG** (open the image itself) before calling it done: legend legible and not
   covering data, labels not colliding, error bars visible, colors distinguishable.
 - **No tables.** Trends are invisible in tables and they render badly. A trend is a line, a
   comparison is grouped points/bars. If a grid is truly necessary, render it to an image.
@@ -97,13 +97,15 @@ notes, not in the report a reader sees.
 
 1. Pull numbers from the store (canonical reductions; check `config_hash` comparability before
    mixing passes — flag non-comparable baselines in the caption instead of overlaying them).
-2. Write the figure producer script; render; **Read every PNG and fix legibility**.
+2. Write the figure producer script; render; **look at every PNG and fix legibility**.
 3. Draft the report top-to-bottom against the structure above.
-4. Adversarial review round(s) with codex (bare `codex exec`, review prompt citing the report +
-   figure script + store extracts — see the codex memory notes) and/or subagents in parallel:
-   number-vs-store consistency, overclaiming, axis/legend issues, front-facing leaks (paths,
-   jargon, unexplained vocabulary), repetition. Apply, re-render, re-look.
-5. **A front-facing report is not finished until a final codex review round has run and its
-   findings are applied or explicitly rejected.** This is mandatory, not optional; budget ~2
-   rounds (the substrate report took 2).
+4. **Independent review. A front-facing report is not finished without it.** Give a model from
+   another family than the one that wrote the report (Claude, GPT or Gemini, through whatever
+   delegation your harness has) the report, the figures, the figure script and the store extracts.
+   Do not give it your own opinion of the draft. Ask it to check: numbers against the store,
+   overclaiming, axes and legends, leaks into the front (paths, jargon, unexplained names),
+   repetition. Each finding is a **blocker**, a **should** or a **nit**, with the exact place.
+5. Fix blockers and shoulds, or reject them with evidence. Re-render, look again, and send the new
+   version to the same reviewer. Stop when no blocker is left, after 3 rounds at most. If fixes
+   start to add text, stop earlier and tell Peter what is still disputed.
 6. `quarto render` for the shareable artifact; check figures embedded.
