@@ -1,58 +1,44 @@
-"""Reusable, app-independent Modal helpers for this project.
+"""Small Modal helpers that do not need a `modal.App`: Volume transfer and cost.
 
-Scope is deliberately small: the things that recur and that DON'T need to be
-bound to a specific `modal.App`. The decorator-bound patterns (sweep app, warm
-model class, vLLM server) live as copyable templates in `examples/` because they
-must be defined inside an app module.
+Usage from any directory:
+    import sys; sys.path.insert(0, "<this skill's directory>")
+    from modal_helpers import push_lora, pull_lora, estimate_cost
 
-The focus is REMOTE STORAGE -- moving LoRA adapter dirs (safetensors) between a
-Modal Volume and a non-Modal box (our RunPod volume / local), which is the thing
-we need to prove before switching off RunPod.
-
-Auth: every call needs Modal credentials.
-  - On our pods: the token at /workspace/.modal.toml (symlinked to ~/.modal.toml
-    by pod_bootstrap.sh -> link_workspace_modal). Nothing else to do.
-  - On a box without the toml (fresh RunPod image): export MODAL_TOKEN_ID and
-    MODAL_TOKEN_SECRET (a Service User token from the Modal dashboard).
-
-These wrap the `modal volume` CLI, which is the simplest path that works
-identically on a pod and on RunPod. For in-process programmatic use there is also
-`sdk_put_dir` / `sdk_iter_file` at the bottom (modal.Volume SDK).
-
-CLI verified against the local docs (references/modal-docs-full.txt L23945-24151):
-  `modal volume put VOL LOCAL [REMOTE]`  -- auto-handles a directory, NO -r flag
-  `modal volume get VOL REMOTE [LOCAL]`  -- recurses automatically for a folder
+They wrap the `modal` CLI, so they work on every machine that has the client and
+credentials (~/.modal.toml, or MODAL_TOKEN_ID + MODAL_TOKEN_SECRET). A failed command
+raises RuntimeError. Transfers overwrite existing files; pass force=False to get an error.
 """
 from __future__ import annotations
 
 import json
 import subprocess
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
-_PRICING_PATH = Path(__file__).parent / "references" / "pricing.json"
+_PRICING_PATH = Path(__file__).resolve().parent / "references" / "pricing.json"
 
-# Project default: one Volume holds all promoted LoRA adapters, one subdir each.
-# Override per-call; this is just the convention so we don't sprinkle names around.
-LORA_VOLUME = "lora-weights"
+LORA_VOLUME = "lora-weights"  # default Volume: one subdirectory per adapter
 
 
 def _run(cmd: list[str], capture: bool = False) -> str:
-    """Run a modal CLI command, raising with stderr on failure."""
     r = subprocess.run(cmd, text=True, capture_output=capture)
     if r.returncode != 0:
         err = (r.stderr or r.stdout or "").strip() if capture else ""
         raise RuntimeError(f"`{' '.join(cmd)}` failed (exit {r.returncode})\n{err}")
-    return (r.stdout or "") if capture else ""
+    return r.stdout if capture else ""
 
 
 def check_auth() -> str:
-    """Return the active Modal workspace, or raise if not authenticated."""
-    out = _run(["modal", "profile", "current"], capture=True).strip()
-    return out
+    """Return workspace and user of the active token. Raises without a valid login.
+
+    `modal profile current` is not a check: it prints a name even without credentials.
+    """
+    return _run(["modal", "token", "info"], capture=True).strip()
 
 
-def ensure_volume(volume: str, version: int | None = None) -> None:
-    """Create the Volume if it doesn't exist (idempotent)."""
+# --- Volume <-> local ----------------------------------------------------------
+
+def ensure_volume(volume: str, version: int | None = 2) -> None:
+    """Create the Volume if it does not exist. Version 2 is Modal's advice for new ones."""
     cmd = ["modal", "volume", "create", volume]
     if version is not None:
         cmd += ["--version", str(version)]
@@ -63,144 +49,85 @@ def ensure_volume(volume: str, version: int | None = None) -> None:
             raise
 
 
-# --- generic Volume <-> local transfer (works on any box with creds) ----------
+def put(volume: str, local: str | Path, remote: str, force: bool = True) -> None:
+    """Upload a file or a directory so that it lands exactly AT `remote`."""
+    if remote != "/" and remote.endswith("/"):
+        raise ValueError("a trailing '/' makes the CLI append the local name; give the full remote path")
+    _run(["modal", "volume", "put", volume, str(local), remote] + (["--force"] if force else []))
 
-def put_dir(volume: str, local_dir: str | Path, remote_dir: str = "/", force: bool = False) -> None:
-    """Upload a whole local directory to `remote_dir` on the Volume.
 
-    `modal volume put` creates remote parent dirs and handles directories natively.
+def get(volume: str, remote: str, local: str | Path, force: bool = True) -> None:
+    """Download a file or a directory so that it lands exactly AT `local`.
+
+    The CLI puts the remote item INSIDE an existing destination directory. When the
+    destination does not exist, clients before 1.7.1 wrote every file to one path. So
+    pass the existing parent, which behaves the same in all versions. This needs equal
+    names on both sides.
     """
-    cmd = ["modal", "volume", "put", volume, str(local_dir), remote_dir]
-    if force:
-        cmd.append("--force")
-    _run(cmd)
-
-
-def get_dir(volume: str, remote_dir: str, local_dir: str | Path, force: bool = True) -> None:
-    """Download `remote_dir` (recursively, if a folder) from the Volume so it lands AT `local_dir`.
-
-    `modal volume get` (client >=1.5) downloads the remote path INTO an *existing* destination
-    directory, preserving the remote basename -- and errors "[Errno 21] Is a directory" if the dest
-    does NOT already exist. So we mkdir the PARENT and pass it as dest: remote `.../<name>` lands at
-    `<parent>/<name>` == `local_dir` (sync_store keeps remote/local basenames identical). Works for a
-    single file too (file lands in the parent dir under its own name).
-    """
-    parent = Path(local_dir).parent
-    parent.mkdir(parents=True, exist_ok=True)
-    cmd = ["modal", "volume", "get", volume, remote_dir, str(parent)]
-    if force:
-        cmd.append("--force")
-    _run(cmd)
-
-
-def put_file(volume: str, local_path: str | Path, remote_path: str, force: bool = False) -> None:
-    cmd = ["modal", "volume", "put", volume, str(local_path), remote_path]
-    if force:
-        cmd.append("--force")
-    _run(cmd)
+    local = Path(local).resolve()
+    name = PurePosixPath(remote).name
+    if name and name != local.name:
+        raise ValueError(f"remote name {name!r} and local name {local.name!r} must be equal")
+    dest = local.parent if name else local  # "/" has no name: its contents land in `local`
+    dest.mkdir(parents=True, exist_ok=True)
+    _run(["modal", "volume", "get", volume, remote, str(dest)] + (["--force"] if force else []))
 
 
 def ls(volume: str, path: str = "/") -> str:
     return _run(["modal", "volume", "ls", volume, path], capture=True)
 
 
-def rm(volume: str, remote_path: str, recursive: bool = False) -> None:
-    cmd = ["modal", "volume", "rm", volume, remote_path]
-    if recursive:
-        cmd.append("--recursive")
-    _run(cmd)
-
-
-# --- LoRA-weight convenience (the path we actually care about) -----------------
-
-def push_lora(adapter_dir: str | Path, name: str | None = None, volume: str = LORA_VOLUME,
-              force: bool = True) -> str:
-    """Upload a local LoRA adapter dir to the weights Volume under `/<name>`.
-
-    `name` defaults to the adapter dir's basename. Returns the remote path.
-    Use this on RunPod (or locally) after a training run to stash the adapter on
-    Modal; pull it back elsewhere with `pull_lora`.
-    """
-    adapter_dir = Path(adapter_dir)
-    name = name or adapter_dir.name
+def push_lora(adapter_dir: str | Path, name: str | None = None,
+              volume: str = LORA_VOLUME, force: bool = True) -> str:
+    """Upload an adapter directory to `/<name>` on the Volume. Returns the remote path."""
+    remote = f"/{name or Path(adapter_dir).resolve().name}"
     ensure_volume(volume)
-    remote = f"/{name}"
-    put_dir(volume, adapter_dir, remote, force=force)
+    put(volume, adapter_dir, remote, force=force)
     return remote
 
 
-def pull_lora(name: str, dest_dir: str | Path, volume: str = LORA_VOLUME) -> Path:
-    """Download a LoRA adapter `/<name>` from the weights Volume to `dest_dir/<name>`.
-
-    The reverse of `push_lora`: stage weights on Modal, pull them onto a RunPod box
-    to run a long job there. Returns the local path.
-    """
+def pull_lora(name: str, dest_dir: str | Path, volume: str = LORA_VOLUME, force: bool = True) -> Path:
+    """Download the adapter `/<name>` to `<dest_dir>/<name>`. Returns the local path."""
     dest = Path(dest_dir) / name
-    get_dir(volume, f"/{name}", dest)
+    get(volume, f"/{name}", dest, force=force)
     return dest
 
 
-# --- programmatic SDK path (in-process, no CLI) -------------------------------
-# Use when you want upload/download inside Python without shelling out. From a
-# non-Modal box this needs MODAL_TOKEN_ID/SECRET in the env. See docs
-# references/modal-docs-full.txt L20480 (batch_upload) and L20415 (read_file).
-
-def sdk_put_dir(volume: str, local_dir: str | Path, remote_dir: str, force: bool = False) -> None:
-    import modal
-    vol = modal.Volume.from_name(volume, create_if_missing=True)
-    with vol.batch_upload(force=force) as batch:
-        batch.put_directory(str(local_dir), remote_dir)
-
-
-def sdk_iter_file(volume: str, remote_path: str):
-    """Yield byte chunks of a single remote file (streaming download, no mount)."""
-    import modal
-    vol = modal.Volume.from_name(volume)
-    yield from vol.read_file(remote_path)
-
-
-# --- cost: estimate before, monitor during/after -----------------------------
-# Pricing lives in references/pricing.json (updatable; refresh.sh helps reconcile
-# it against modal.com/pricing). Estimation is local arithmetic; actual spend
-# comes from `modal billing report` (a few minutes' delay).
+# --- cost ------------------------------------------------------------------------
 
 def load_pricing() -> dict:
     return json.loads(_PRICING_PATH.read_text())
 
 
-def estimate_cost(gpu: str | None, hours: float, count: int = 1,
-                  n_cpu: float = 0.0, mem_gb: float = 0.0) -> float:
-    """Estimate $ for `count` containers running `hours` each.
+def estimate_cost(gpu: str | None, hours: float, count: int = 1, n_cpu: float = 0.0,
+                  mem_gb: float = 0.0, sandbox: bool = False) -> float:
+    """Estimate dollars for `count` containers that run `hours` each.
 
-    `gpu` is the Modal gpu= string ("H100", "A100-80GB", ...) or None for CPU-only.
-    A "H100:8" string is split: 8x the H100 rate. Strips the H100!/B200+ suffixes.
+    `gpu` is the Modal string ("H100", "A100-80GB:2") or None. `n_cpu` is physical cores.
+    CPU and memory are billed too: without real numbers, add about 30% to the GPU cost.
     """
     p = load_pricing()
-    gpu_cost = 0.0
+    total = 0.0
     if gpu:
         name, _, n = gpu.partition(":")
         name = name.rstrip("!+")
-        ngpu = int(n) if n else 1
-        rate = p["gpu_per_hour"].get(name)
-        if rate is None:
-            raise KeyError(f"unknown gpu '{name}'; known: {sorted(p['gpu_per_hour'])}")
-        gpu_cost = rate * ngpu
-    cpu_cost = p["cpu_per_core_hour"] * n_cpu
-    mem_cost = p["memory_per_gib_hour"] * mem_gb
-    return (gpu_cost + cpu_cost + mem_cost) * hours * count
+        if name not in p["gpu_per_hour"]:
+            raise KeyError(f"unknown gpu {name!r}; known: {sorted(p['gpu_per_hour'])}")
+        total += p["gpu_per_hour"][name] * int(n or 1)
+    rates = p["sandbox"] if sandbox else p
+    total += rates["cpu_per_core_hour"] * n_cpu + rates["memory_per_gib_hour"] * mem_gb
+    return total * hours * count
 
 
-def cost_today() -> str:
-    """Actual workspace spend so far today (JSON from `modal billing report`).
+def workspace_spend(period: str = "today") -> str:
+    """Billing rows as JSON for the WHOLE workspace, other members included.
 
-    A few minutes' collection delay. Use `--for "this month"` etc. for other ranges.
+    Filter on app, environment or tag before you call it your own spend. The newest hour
+    can be missing.
     """
-    return _run(["modal", "billing", "report", "--for", "today", "--json"], capture=True)
+    return _run(["modal", "billing", "report", "--for", period, "--json"], capture=True)
 
 
 def running() -> str:
-    """What's live right now -- containers currently incurring cost.
-
-    Pair with estimate_cost() to gauge in-flight burn; `modal app list` for apps.
-    """
+    """Containers that are live, and billed, right now."""
     return _run(["modal", "container", "list"], capture=True)

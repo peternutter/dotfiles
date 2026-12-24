@@ -1,28 +1,42 @@
 {
   "_meta": {
-    "as_of": "2026-07-21",
-    "source": "https://modal.com/pricing",
-    "note": "Hand-maintained. Re-check with refresh.sh (it prints live $/hr lines from the pricing page to reconcile against this file). Keys match Modal's gpu= strings exactly. NB: B300 is now a distinct billed SKU (pricing page 2026-07-21); older docs only exposed it via gpu=\"B200+\" billed as B200. Verify the exact gpu= string (\"B300\" vs \"B200+\") at first launch; B300 needs CUDA 13.0+ in the image.",
+    "as_of": "2026-12-24",
+    "source": "https://modal.com/pricing and `modal billing rates`",
+    "note": "Edited by hand; refresh.sh prints the live rates to compare. USD. GPU keys are Modal gpu= strings. B200+ is billed as B200. 1 CPU core = 2 vCPU. Pinning a region multiplies the price; see region_multiplier.",
     "currency": "USD"
   },
   "gpu_per_hour": {
-    "B300": 7.10,
-    "B200": 6.25,
-    "H200": 4.54,
-    "H100": 3.95,
-    "RTX-PRO-6000": 3.03,
-    "A100-80GB": 2.50,
-    "A100-40GB": 2.10,
-    "A100": 2.10,
-    "L40S": 1.95,
-    "A10": 1.10,
-    "L4": 0.80,
-    "T4": 0.59
+    "B300": 8.99,
+    "B200": 7.49,
+    "H200": 4.99,
+    "H100": 4.29,
+    "RTX-PRO-6000": 3.39,
+    "A100-80GB": 2.69,
+    "A100-40GB": 2.19,
+    "A100": 2.19,
+    "L40S": 1.99,
+    "A10": 0.99,
+    "L4": 0.74,
+    "T4": 0.54
   },
   "cpu_per_core_hour": 0.0473,
   "memory_per_gib_hour": 0.008,
+  "sandbox": {
+    "cpu_per_core_hour": 0.1419,
+    "memory_per_gib_hour": 0.024
+  },
+  "nonpreemptible_cpu_memory_multiplier": 3,
+  "region_multiplier": {
+    "broad, e.g. us": 1.15,
+    "narrow, e.g. us-west": 1.75
+  },
   "volume_per_gib_month": 0.09,
   "volume_free_tib_month": 1,
+  "egress_per_gib": 0.04,
+  "egress_free_tib_month": {
+    "starter": 1,
+    "team": 10
+  },
   "included_credits_per_month": {
     "starter": 30,
     "team": 100

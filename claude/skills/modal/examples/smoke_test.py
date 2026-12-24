@@ -1,26 +1,22 @@
-"""Smallest possible Modal GPU job -- confirms the run loop end to end.
+"""Smallest GPU job: proves login, image build, GPU scheduling and the call path.
 
-Run:  modal run examples/smoke_test.py
-Expect: nvidia-smi output from an H100 in the cloud, then teardown.
+    modal run examples/smoke_test.py
 
-This is the first thing to run when validating Modal on a new box: it proves
-auth (the /workspace/.modal.toml token), image build, GPU scheduling, and the
-local-entrypoint -> .remote() call path all work.
+Prints nvidia-smi from the container. Uses one T4 for about a minute (about 1 cent).
 """
 import modal
 
-app = modal.App("modal-smoke-test")
-image = modal.Image.debian_slim()
+app = modal.App("smoke-test")
+image = modal.Image.debian_slim(python_version="3.12")
 
 
-@app.function(gpu="H100", image=image, timeout=120)
+@app.function(gpu="T4", image=image, timeout=120)
 def gpu_check() -> str:
     import subprocess
 
-    return subprocess.run(["nvidia-smi"], capture_output=True, text=True).stdout
+    return subprocess.run(["nvidia-smi"], capture_output=True, text=True, check=True).stdout
 
 
 @app.local_entrypoint()
 def main():
-    # .remote() runs gpu_check in the cloud and returns its value locally.
     print(gpu_check.remote())

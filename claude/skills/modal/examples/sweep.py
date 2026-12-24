@@ -1,65 +1,62 @@
-"""Sweep = launch N runs in ONE call, fanned out across N containers.
+"""Fan out N configs over N containers, in a way that survives a dead client.
 
-This is the "call multiple things at once instead of one-at-a-time" pattern.
-Template is the docs' hyperparameter sweep (references/modal-docs-full.txt
-L37323-37438), adapted to our LoRA-arm shape.
+    modal run --detach examples/sweep.py        # start; writes sweep_calls.json
+    python examples/sweep.py sweep_calls.json   # collect; run it again until all are done
 
-Run:  modal run examples/sweep.py
-       modal run --detach examples/sweep.py   # for the spawn_map variant below
+Why .spawn() and not .map(): .map() and .remote() calls are cancelled within two minutes
+after the client disconnects, also with --detach. Spawned calls keep running, and Modal
+stores their results for 7 days. For a short sweep that you watch, this is simpler:
 
-Key API (verified, current):
-  fn.starmap(iterable_of_tuples)  -- one container per tuple, each tuple unpacked
-                                     into positional args. Results stream back.
-  order_outputs=False             -- yield results as each finishes (not in order)
-  return_exceptions=True          -- a failed arm becomes a result item, not a raise
-  max_containers=N                -- cap fan-out so we don't blow the GPU budget
-  retries=2                       -- each input retried independently
+    for r in run_arm.starmap(work, order_outputs=False, return_exceptions=True): ...
+
+return_exceptions=True matters there: without it, one failed arm raises in the client and
+stops the rest.
 """
-import modal
+import json
+import sys
 from itertools import product
+from pathlib import Path
 
-app = modal.App("modal-sweep")
+import modal
 
-image = (
-    modal.Image.debian_slim()
-    .uv_pip_install("torch", "transformers", "peft", "datasets")
+app = modal.App("sweep")
+image = modal.Image.debian_slim(python_version="3.12").uv_pip_install("torch", "transformers", "peft")
+results = modal.Volume.from_name("sweep-results", create_if_missing=True, version=2)
+
+CONFIGS = [{"lr": lr, "rank": rank} for lr, rank in product([1e-4, 3e-4], [8, 16, 32])]
+
+
+@app.function(
+    image=image,
+    gpu="A10",
+    volumes={"/results": results},
+    max_containers=8,  # budget cap: at most 8 GPUs at once
+    timeout=60 * 60,   # the default is 300 s
+    retries=0,         # raise it only if a rerun of the same arm is safe
 )
-
-
-@app.function(gpu="A10G", image=image, retries=2, max_containers=8, timeout=60 * 60)
 def run_arm(idx: int, config: dict) -> dict:
-    # ... train/eval one arm with `config`; return a small JSON-able result ...
-    metric = 0.0  # placeholder
-    return {"idx": idx, "config": config, "metric": metric}
+    out = {"idx": idx, "config": config, "metric": 0.0}  # replace with the real work
+    Path(f"/results/arm{idx}.json").write_text(json.dumps(out))
+    results.commit()  # the arm stores its own output; the return value is a convenience
+    return out
 
 
 @app.local_entrypoint()
-def main():
-    configs = [
-        {"lr": lr, "rank": r}
-        for lr, r in product([1e-4, 3e-4], [8, 16, 32])
-    ]
-    work = [(i, c) for i, c in enumerate(configs)]
-
-    results = []
-    # starmap blocks here, collecting results as each container finishes.
-    for res in run_arm.starmap(work, order_outputs=False, return_exceptions=True):
-        if isinstance(res, Exception):
-            print("ARM FAILED:", res)
-            continue
-        results.append(res)
-        print("done:", res)
-
-    best = max(results, key=lambda x: x["metric"])
-    print("best:", best)
+def main(manifest: str = "sweep_calls.json"):
+    calls = [{"config": c, "call_id": run_arm.spawn(i, c).object_id} for i, c in enumerate(CONFIGS)]
+    Path(manifest).write_text(json.dumps({"app_id": app.app_id, "calls": calls}, indent=2))
+    print(f"{len(calls)} arms started in {app.app_id}; call ids in {manifest}")
 
 
-# --- Fire-and-forget variant -------------------------------------------------
-# When each arm writes its own checkpoint/metrics to a Volume (so you don't need
-# return values), spawn_map returns immediately. Launch with `modal run --detach`
-# so the app keeps running after you disconnect. NOTE: spawn_map results are NOT
-# programmatically retrievable yet -- the arm MUST persist its own output.
-#
-# @app.local_entrypoint()
-# def detached():
-#     run_arm.spawn_map([(i, c) for i, c in enumerate(configs)])
+def collect(manifest: str) -> None:
+    for call in json.loads(Path(manifest).read_text())["calls"]:
+        try:
+            print("done   ", modal.FunctionCall.from_id(call["call_id"]).get(timeout=0))
+        except TimeoutError:
+            print("running", call["config"])
+        except Exception as e:  # the arm's own exception is raised here
+            print("FAILED ", call["config"], repr(e))
+
+
+if __name__ == "__main__":
+    collect(sys.argv[1])
