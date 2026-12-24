@@ -44,7 +44,7 @@ I'm deliberately doing more of the thinking myself. Give me resistance, unless I
 - GPT models do exactly what the brief says. Give them the full outcome and the limits, and tell them to report a blocker instead of working around it.
 
 # Dotfiles
-- These instructions, the skills and the default models live in my dotfiles repo (`~/.dotfiles`, on claude-box `/root/workspace/dotfiles`). Claude, Codex and Gemini all load them from there. The repo is public: no secrets, private names or private details.
+- These instructions, the skills and the default models live in my dotfiles repo (`~/.dotfiles`, on claude-box `/root/workspace/dotfiles`). Claude, Codex and Gemini all load them from there. The repo is public: no secrets, private names or private details. Claude Code writes project details into `autoMode` in `claude/settings.json` by itself: never commit that block.
 - After you change it: commit, then run `./sync.sh --all`. That pushes, then pulls and installs on every machine. Tell me which machines it could not reach.
 - Default models are in `claude/models.json` (Codex, Gemini) and `claude/settings.json` (Claude). A model I pick on one machine stays until the default in the repo changes.
 - Write skills for every harness: no tool names that only one harness has, and "this skill's folder" instead of `~/.claude/skills/...`.
