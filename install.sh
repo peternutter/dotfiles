@@ -32,13 +32,20 @@ echo ""
 
 # ---------- Helpers ----------
 
+# Move a real file or folder out of the way without overwriting an older backup
+back_up() {
+    local bak="$1.bak"
+    [ ! -e "$bak" ] || bak="$1.bak.$(date +%Y%m%d%H%M%S)"
+    echo "  Backing up existing $1 -> $bak"
+    mv "$1" "$bak"
+}
+
 link_file() {
     local src="$1" dst="$2"
     if [ -L "$dst" ]; then
         rm "$dst"
     elif [ -f "$dst" ]; then
-        echo "  Backing up existing $dst -> ${dst}.bak"
-        mv "$dst" "${dst}.bak"
+        back_up "$dst"
     fi
     ln -s "$src" "$dst"
     echo "  Linked $dst -> $src"
@@ -49,8 +56,7 @@ link_dir() {
     if [ -L "$dst" ]; then
         rm "$dst"
     elif [ -d "$dst" ]; then
-        echo "  Backing up existing $dst -> ${dst}.bak"
-        mv "$dst" "${dst}.bak"
+        back_up "$dst"
     fi
     ln -s "$src" "$dst"
     echo "  Linked $dst -> $src"
@@ -116,8 +122,8 @@ link_skills() {
     for skill in "$DOTFILES/claude/skills"/*/SKILL.md; do
         skill="$(dirname "$skill")"
         link="$dst/$(basename "$skill")"
-        if [ -d "$link" ] && [ ! -L "$link" ]; then
-            echo "  WARNING: $link is a real folder, not our link. Left as it is."
+        if [ -e "$link" ] && [ ! -L "$link" ]; then
+            echo "  WARNING: $link is not our link. Left as it is."
             continue
         fi
         ln -sfn "$skill" "$link"

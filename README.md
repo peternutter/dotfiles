@@ -66,7 +66,8 @@ All agents share the same files. `install.sh --sync` links them:
 OpenCode reads `~/.claude/CLAUDE.md` and `~/.claude/skills` by itself.
 
 **Models.** `install.sh` writes a default from `models.json` when the machine has none, or when the
-default in the repo changed since the last install. A model picked by hand stays until then.
+default in the repo changed since the last install. A model picked by hand stays until then. The first
+install on a machine also sets it.
 
 **Skills.** Links to deleted skills are removed. Skills must work in every harness, so they do not name
 tools that only one harness has.
